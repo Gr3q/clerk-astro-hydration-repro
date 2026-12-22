@@ -2,35 +2,47 @@
 
 Astro 7.4.2 and `@clerk/astro` 4.2.1. The only island is a React counter with `client:load`. It never imports Clerk or reads auth state.
 
+## Manual reproduction
+
 ```sh
 pnpm install --frozen-lockfile
 cp .env.example .env
-pnpm exec playwright install chromium
 pnpm build
 pnpm preview
 ```
 
-In a second terminal:
+1. Open <http://127.0.0.1:4321/> in Chrome. The server-rendered button says **Count: 0**.
+2. In Chrome DevTools, open [**Request conditions**](https://developer.chrome.com/docs/devtools/network-request-blocking). Add a condition to block `https://clerk-hydration-repro.invalid/*` and make sure blocking is enabled. Keep DevTools open and reload the page.
+3. Wait until the Clerk requests show `(blocked:devtools)` in the **Network** panel, then click **Count: 0**.
 
-```sh
-pnpm reproduce
-```
+**Expected:** The counter hydrates independently of Clerk and changes to **Count: 1**.
 
-The script holds requests to the synthetic Clerk host open, clicks the counter, then aborts those requests and clicks again. It uses a reserved `.invalid` hostname and does not require a Clerk account, a real publishable key, or a secret key.
+**Actual:** The counter stays at **Count: 0**. The Console reports a ClerkJS or Clerk UI load error. The built page assigns Clerk’s `before-hydration` module to the counter island even though the island does not use Clerk.
 
-Expected: `Count: 1` while the requests are pending, then `Count: 2` after they fail.
+This depends on which of Clerk’s two startup scripts runs first. If the counter responds, leave the Clerk block in place. In the **Network** panel, right-click the site’s `/_astro/page.*.js` request and choose **Throttle request**. Set a custom latency of **3000 ms** for just that request. Reload, wait for the requests to settle, and click again. This delays Clerk’s page-level startup so its `before-hydration` startup runs first.
 
-Observed: `Count: 0` both times, with a Clerk script-load error in the browser. The blocked asset error may mention either ClerkJS or Clerk UI. The built page assigns Clerk’s `before-hydration` module to the counter island, so the island can fail to start even though it has no dependency on auth.
+The repro uses a synthetic key and a reserved `.invalid` hostname. No Clerk account or real keys are needed. Explicitly blocking the requests makes the failure immediate instead of waiting for DNS.
 
-## Control
+### Control: build without Clerk
 
-Rebuild with the integration disabled (the running preview serves the new build), then run the same counter check:
+In a second terminal, rebuild without the integration:
 
 ```sh
 WITHOUT_CLERK=1 pnpm build
-WITHOUT_CLERK=1 pnpm reproduce
 ```
 
-Expected and observed: `Without Clerk: Count: 1`.
+Keep preview running, reload the page, and click the button. It changes to **Count: 1**.
+
+## Optional Playwright reproduction
+
+With preview running, use a second terminal to restore the normal build if you ran the control, install Chromium, and run the script:
+
+```sh
+pnpm build
+pnpm exec playwright install chromium
+pnpm reproduce
+```
+
+The script holds the Clerk requests open and clicks the counter, then aborts the requests and clicks again. The counter stays at **Count: 0** both times; it should count both clicks.
 
 To test with Clerk UI prefetch disabled, run `PREFETCH_CLERK_UI=0 pnpm build` followed by `pnpm reproduce`. The blockage can still occur with only the ClerkJS request held and aborted. In this variant it did not occur on every run.
